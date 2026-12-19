@@ -44,10 +44,25 @@
   overflow: hidden;
 }
 
+.a4-sheet-landscape {
+  width: 297mm;
+  height: 210mm;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  position: relative;
+  overflow: hidden;
+}
+
 @media print {
   @page {
     size: A4 portrait;
     margin: 12mm;
+  }
+
+  @page admit-landscape {
+    size: A4 landscape;
+    margin: 5mm;
   }
 
   html,
@@ -80,7 +95,17 @@
     page-break-after: always;
   }
 
-  .a4-sheet:last-child {
+  .a4-sheet-landscape {
+    page: admit-landscape;
+    width: 287mm !important;
+    height: 199mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    page-break-after: always;
+  }
+
+  .a4-sheet:last-child,
+  .a4-sheet-landscape:last-child {
     page-break-after: auto;
   }
 

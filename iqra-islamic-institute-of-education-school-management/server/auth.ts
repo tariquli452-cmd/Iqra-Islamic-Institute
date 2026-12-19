@@ -76,8 +76,10 @@ export function verifyToken(token: string): AuthSessionUser | null {
     if (!timingSafeEqualStr(sig, expectedSig)) return null;
     const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as AuthSessionUser & {
       exp?: number;
+      scope?: string;
     };
     if (!decoded.exp || decoded.exp < Date.now()) return null;
+    if (decoded.scope === 'public_applicant') return null;
     return {
       role: decoded.role,
       id: decoded.id,
@@ -88,6 +90,80 @@ export function verifyToken(token: string): AuthSessionUser | null {
   } catch {
     return null;
   }
+}
+
+export interface ApplicantSessionUser {
+  id: number;
+  name: string;
+  phone: string;
+  email: string;
+}
+
+export function signApplicantToken(applicant: ApplicantSessionUser): string {
+  const payloadObj = {
+    ...applicant,
+    scope: 'public_applicant',
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 14,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+export function verifyApplicantToken(token: string): ApplicantSessionUser | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payloadB64, sig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', getSigningSecret())
+      .update(payloadB64)
+      .digest('base64url');
+    if (!timingSafeEqualStr(sig, expectedSig)) return null;
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as ApplicantSessionUser & {
+      exp?: number;
+      scope?: string;
+    };
+    if (!decoded.exp || decoded.exp < Date.now()) return null;
+    if (decoded.scope !== 'public_applicant' || !Number.isInteger(decoded.id) || decoded.id <= 0) {
+      return null;
+    }
+    return {
+      id: decoded.id,
+      name: decoded.name,
+      phone: decoded.phone,
+      email: decoded.email || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface ApplicantAuthenticatedRequest extends Request {
+  applicantUser?: ApplicantSessionUser;
+}
+
+export function requireApplicantAuth(
+  req: ApplicantAuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Please sign in to your applicant account first.' });
+    return;
+  }
+  const token = header.slice(7).trim();
+  const applicant = verifyApplicantToken(token);
+  if (!applicant) {
+    res.status(401).json({ error: 'Applicant session expired or invalid. Please sign in again.' });
+    return;
+  }
+  req.applicantUser = applicant;
+  next();
 }
 
 export interface AuthenticatedRequest extends Request {

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, LogIn, School, ShieldCheck, UserCheck, Users } from 'lucide-react';
+import { Lock, LogIn, School, ShieldCheck, UserCheck, UserPlus, Users } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import { t } from '../i18n';
 import PWAInstallButton from './PWAInstallButton';
@@ -13,6 +13,7 @@ interface LoginViewProps {
   lang: Language;
   onToggleLang: () => void;
   onAuthenticated: (user: AuthUser) => void;
+  onOpenOnlineAdmission?: () => void;
 }
 
 export default function LoginView({
@@ -23,6 +24,7 @@ export default function LoginView({
   lang,
   onToggleLang,
   onAuthenticated,
+  onOpenOnlineAdmission,
 }: LoginViewProps) {
   const [role, setRole] = useState<UserRole>('admin');
   const [identifier, setIdentifier] = useState(defaultAdminUsername || 'admin');
@@ -364,6 +366,25 @@ export default function LoginView({
                   </span>
                 </button>
               </form>
+            )}
+
+            {onOpenOnlineAdmission && (
+              <div className="mt-6 pt-5 border-t border-slate-200/80">
+                <button
+                  type="button"
+                  onClick={onOpenOnlineAdmission}
+                  className="w-full py-3 px-4 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4 shrink-0" />
+                  <span>
+                    {t(
+                      lang,
+                      'নতুন শিক্ষার্থী? অনলাইন ভর্তি আবেদন করুন',
+                      'New Student? Apply for Online Admission'
+                    )}
+                  </span>
+                </button>
+              </div>
             )}
           </div>
 

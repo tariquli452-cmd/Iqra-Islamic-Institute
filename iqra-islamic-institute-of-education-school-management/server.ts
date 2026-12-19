@@ -5,17 +5,36 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   hashPassword,
+  requireApplicantAuth,
   requireAuth,
   requireRole,
+  signApplicantToken,
   signToken,
   timingSafeEqualStr,
   verifyPassword,
+  type ApplicantAuthenticatedRequest,
   type AuthenticatedRequest,
   type UserRole,
 } from './server/auth.ts';
-import { db, initDatabase } from './server/db.ts';
+import { CLASS_LIST, db, initDatabase } from './server/db.ts';
+import {
+  MASTER_EXCEL_FILENAME,
+  getMasterExcelBufferAndSync,
+  getMasterExcelStatus,
+  syncMasterAdmissionsExcel,
+} from './server/excelMaster.ts';
 
 initDatabase();
+
+function safeSyncMasterExcel(): void {
+  try {
+    syncMasterAdmissionsExcel();
+  } catch (err) {
+    console.error('Master Excel sync warning:', err instanceof Error ? err.message : err);
+  }
+}
+
+safeSyncMasterExcel();
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -118,10 +137,443 @@ function syncPwaIconsFromLogo(logoUrl: string): void {
 
 app.get('/api/public/school-info', (_req, res) => {
   const settings = db
-    .prepare('SELECT school_name, address, phone, email, logo_url, academic_session, principal_name FROM school_settings WHERE id = 1')
+    .prepare(
+      `SELECT school_name, address, phone, email, logo_url, academic_session, principal_name,
+              registration_no, admission_fee_amount, admission_fee_note, upi_id, upi_payee_name, payment_qr_url
+       FROM school_settings WHERE id = 1`
+    )
     .get();
   res.json(settings || {});
 });
+
+// Simple in-memory IP rate limit for public auth & online admission submissions
+const admissionRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkPublicRateLimit(key: string, maxRequests = 20, windowMs = 15 * 60 * 1000): boolean {
+  const now = Date.now();
+  const entry = admissionRateMap.get(key);
+  if (!entry || now > entry.resetAt) {
+    admissionRateMap.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) return false;
+  entry.count += 1;
+  return true;
+}
+
+function getClientIp(req: express.Request): string {
+  return safeStr(req.headers['x-forwarded-for'], 100).split(',')[0].trim() || req.ip || 'unknown';
+}
+
+function normalizePhoneDigits(phone: string): string {
+  const d = (phone || '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) return d.slice(2);
+  if (d.length === 11 && d.startsWith('0')) return d.slice(1);
+  return d;
+}
+
+function computeNextAdmissionSerial(): { serial: number; studentCode: string } {
+  const year = new Date().getFullYear();
+  let maxSerial = 0;
+
+  const stuRows = db.prepare('SELECT id, student_code FROM students').all() as Array<{
+    id: number;
+    student_code: string;
+  }>;
+  for (const r of stuRows) {
+    if (r.id > maxSerial) maxSerial = r.id;
+    const m = String(r.student_code || '').match(/(\d+)\s*$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSerial) maxSerial = n;
+    }
+  }
+
+  const appRows = db
+    .prepare("SELECT admission_serial, student_code FROM online_admissions WHERE status != 'rejected'")
+    .all() as Array<{ admission_serial: number; student_code: string }>;
+  for (const a of appRows) {
+    if (Number.isFinite(a.admission_serial) && a.admission_serial > maxSerial) {
+      maxSerial = a.admission_serial;
+    }
+    const m = String(a.student_code || '').match(/(\d+)\s*$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSerial) maxSerial = n;
+    }
+  }
+
+  const nextSerial = maxSerial + 1;
+  return {
+    serial: nextSerial,
+    studentCode: `VN-${year}-${String(nextSerial).padStart(3, '0')}`,
+  };
+}
+
+function computeNextRollForClassIncludingPending(className: string): string {
+  let maxRoll = 0;
+  const stuRows = db
+    .prepare('SELECT roll_no FROM students WHERE class_name = ?')
+    .all(className) as Array<{ roll_no: string }>;
+  for (const r of stuRows) {
+    const n = Number(r.roll_no);
+    if (Number.isFinite(n) && n > maxRoll) maxRoll = n;
+  }
+
+  const pendingRows = db
+    .prepare("SELECT assigned_roll_no FROM online_admissions WHERE class_name = ? AND status = 'pending'")
+    .all(className) as Array<{ assigned_roll_no: string }>;
+  for (const p of pendingRows) {
+    const n = Number(p.assigned_roll_no);
+    if (Number.isFinite(n) && n > maxRoll) maxRoll = n;
+  }
+
+  return String(maxRoll + 1).padStart(2, '0');
+}
+
+function generateApplicationNo(serial: number): string {
+  const year = new Date().getFullYear();
+  return `APP-${year}-${String(serial).padStart(4, '0')}`;
+}
+
+// Public Applicant Register / Login (isolated from internal admin/teacher/student sessions)
+app.post('/api/public/auth/register', (req, res) => {
+  if (!checkPublicRateLimit(`reg:${getClientIp(req)}`, 20)) {
+    res.status(429).json({ error: 'Too many signup attempts. Please wait a few minutes.' });
+    return;
+  }
+
+  const name = safeStr(req.body?.name, 140);
+  const phone = safeStr(req.body?.phone, 40);
+  const email = safeStr(req.body?.email, 120).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+
+  if (!name || phone.replace(/\D/g, '').length < 8) {
+    res.status(400).json({ error: 'Full name and a valid mobile number are required.' });
+    return;
+  }
+  if (email && !isValidEmail(email)) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    return;
+  }
+
+  const normalizedPhone = normalizePhoneDigits(phone);
+  const existingRows = db
+    .prepare('SELECT id, phone, email FROM public_applicants')
+    .all() as Array<{ id: number; phone: string; email: string }>;
+  const duplicate = existingRows.find(
+    (row) =>
+      normalizePhoneDigits(row.phone) === normalizedPhone ||
+      (email && row.email && row.email.toLowerCase() === email)
+  );
+  if (duplicate) {
+    res.status(409).json({
+      error: 'An account with this mobile number or email already exists. Please Sign In instead.',
+    });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const passwordHash = hashPassword(password);
+  const result = db
+    .prepare(
+      'INSERT INTO public_applicants (name, phone, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(name, phone, email, passwordHash, now);
+
+  const applicant = {
+    id: Number(result.lastInsertRowid),
+    name,
+    phone,
+    email,
+  };
+  const token = signApplicantToken(applicant);
+  res.status(201).json({ token, applicant });
+});
+
+app.post('/api/public/auth/login', (req, res) => {
+  if (!checkPublicRateLimit(`login:${getClientIp(req)}`, 30)) {
+    res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
+    return;
+  }
+
+  const identifier = safeStr(req.body?.identifier, 120);
+  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+  if (!identifier || !password) {
+    res.status(400).json({ error: 'Mobile number / email and password are required.' });
+    return;
+  }
+
+  const lowerId = identifier.toLowerCase();
+  const normPhone = normalizePhoneDigits(identifier);
+  const allApplicants = db
+    .prepare('SELECT id, name, phone, email, password_hash FROM public_applicants')
+    .all() as Array<{ id: number; name: string; phone: string; email: string; password_hash: string }>;
+
+  const matched = allApplicants.find(
+    (a) =>
+      (a.email && a.email.toLowerCase() === lowerId) ||
+      (normPhone.length >= 8 && normalizePhoneDigits(a.phone) === normPhone)
+  );
+
+  if (!matched || !verifyPassword(password, matched.password_hash)) {
+    res.status(401).json({ error: 'Invalid mobile/email or password.' });
+    return;
+  }
+
+  const applicant = {
+    id: matched.id,
+    name: matched.name,
+    phone: matched.phone,
+    email: matched.email || '',
+  };
+  const token = signApplicantToken(applicant);
+  res.json({ token, applicant });
+});
+
+app.get('/api/public/auth/me', requireApplicantAuth, (req: ApplicantAuthenticatedRequest, res) => {
+  res.json({ applicant: req.applicantUser });
+});
+
+app.get('/api/public/admission-config', requireApplicantAuth, (_req, res) => {
+  const school = db
+    .prepare(
+      `SELECT school_name, address, phone, email, logo_url, academic_session, principal_name,
+              registration_no, headmaster_signature_url, upi_id, upi_payee_name, payment_qr_url,
+              admission_fee_amount, admission_fee_note
+       FROM school_settings WHERE id = 1`
+    )
+    .get();
+  const nextSeq = computeNextAdmissionSerial();
+  const nextRollByClass: Record<string, string> = {};
+  for (const cls of CLASS_LIST) {
+    nextRollByClass[cls] = computeNextRollForClassIncludingPending(cls);
+  }
+  res.json({
+    school: school || {},
+    nextAdmissionSerial: nextSeq.serial,
+    nextStudentCode: nextSeq.studentCode,
+    nextRollByClass,
+  });
+});
+
+app.get(
+  '/api/public/my-admissions',
+  requireApplicantAuth,
+  (req: ApplicantAuthenticatedRequest, res) => {
+    const rows = db
+      .prepare(
+        `SELECT id, application_no, admission_serial, assigned_roll_no, name, dob, class_name,
+                father_name, mother_name, father_occupation, phone, email, aadhaar_no, blood_group,
+                address, previous_school, photo_url, status, student_code,
+                payment_amount, payment_mode, transaction_ref, payment_status, payer_note,
+                payment_proof_url, admin_note, created_at, reviewed_at
+         FROM online_admissions
+         WHERE applicant_id = ?
+         ORDER BY id DESC`
+      )
+      .all(req.applicantUser!.id);
+    res.json(rows);
+  }
+);
+
+app.post(
+  '/api/public/admissions',
+  requireApplicantAuth,
+  (req: ApplicantAuthenticatedRequest, res) => {
+    if (!checkPublicRateLimit(`adm:${req.applicantUser!.id}:${getClientIp(req)}`, 15)) {
+      res.status(429).json({
+        error: 'Too many applications submitted. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    const name = safeStr(req.body?.name, 140);
+    const dob = safeStr(req.body?.dob, 30);
+    const className = safeStr(req.body?.class_name, 40);
+    const fatherName = safeStr(req.body?.father_name, 140);
+    const motherName = safeStr(req.body?.mother_name, 140);
+    const fatherOccupation = safeStr(req.body?.father_occupation, 120);
+    const phone = safeStr(req.body?.phone, 40) || req.applicantUser!.phone;
+    const email = safeStr(req.body?.email, 120).toLowerCase() || req.applicantUser!.email;
+    const aadhaarNo = safeStr(req.body?.aadhaar_no, 30);
+    const bloodGroup = safeStr(req.body?.blood_group, 15);
+    const address = safeStr(req.body?.address, 300);
+    const previousSchool = safeStr(req.body?.previous_school, 160);
+    const rawPhoto = req.body?.photo_url;
+    const photoUrl =
+      typeof rawPhoto === 'string' && rawPhoto.length <= 450_000 ? safeImageDataOrUrl(rawPhoto) : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+
+    const rawPaymentMode = safeStr(req.body?.payment_mode, 40);
+    const transactionRef = safeStr(req.body?.transaction_ref, 100);
+    const payerNote = safeStr(req.body?.payer_note, 200);
+    const paymentConfirmed = req.body?.payment_confirmed === true;
+    const rawPaymentProof = req.body?.payment_proof_url;
+    const paymentProofUrl =
+      typeof rawPaymentProof === 'string' && rawPaymentProof.length <= 450_000
+        ? safeImageDataOrUrl(rawPaymentProof)
+        : '';
+
+    if (!name || !dob || !className || !fatherName || !phone || !address) {
+      res.status(400).json({
+        error: 'Student Name, Date of Birth, Class, Father Name, Phone, and Address are required.',
+      });
+      return;
+    }
+
+    if (!(CLASS_LIST as readonly string[]).includes(className)) {
+      res.status(400).json({ error: 'Please select a valid class.' });
+      return;
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
+      res.status(400).json({ error: 'Please enter a valid Date of Birth.' });
+      return;
+    }
+
+    if (phone.replace(/\D/g, '').length < 8) {
+      res.status(400).json({ error: 'Please enter a valid mobile / WhatsApp number.' });
+      return;
+    }
+
+    if (email && !isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    if (password && password.length < 6) {
+      res.status(400).json({ error: 'Portal password must be at least 6 characters (or leave blank).' });
+      return;
+    }
+
+    // Server-authoritative admission fee amount from dashboard settings (never trust client amount)
+    const feeCfg = db
+      .prepare('SELECT admission_fee_amount FROM school_settings WHERE id = 1')
+      .get() as { admission_fee_amount?: number } | undefined;
+    const requiredFee = Math.max(0, Number(feeCfg?.admission_fee_amount) || 0);
+
+    let paymentMode = 'Free';
+    let paymentStatus = 'free';
+    let finalTxnRef = '';
+
+    if (requiredFee > 0) {
+      const allowedModes = ['UPI / QR', 'Bank Transfer'];
+      if (!allowedModes.includes(rawPaymentMode)) {
+        res.status(400).json({
+          error: `Admission fee payment of ₹${requiredFee} via UPI / QR or Bank Transfer is mandatory before submitting this form.`,
+        });
+        return;
+      }
+      if (!paymentConfirmed) {
+        res.status(400).json({
+          error: `Please complete the ₹${requiredFee} admission fee payment and confirm payment before submitting.`,
+        });
+        return;
+      }
+      const cleanedRef = transactionRef.replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(cleanedRef) || /^(.)\1+$/.test(cleanedRef)) {
+        res.status(400).json({
+          error: `Please pay ₹${requiredFee} admission fee and enter a valid UTR / Transaction Reference Number (at least 8 characters).`,
+        });
+        return;
+      }
+      const dupOnline = db
+        .prepare(
+          "SELECT id FROM online_admissions WHERE LOWER(transaction_ref) = LOWER(?) AND status != 'rejected'"
+        )
+        .get(cleanedRef);
+      const dupFee = db
+        .prepare("SELECT id FROM fees WHERE transaction_ref != '' AND LOWER(transaction_ref) = LOWER(?)")
+        .get(cleanedRef);
+      if (dupOnline || dupFee) {
+        res.status(409).json({
+          error: 'This UTR / Transaction Reference Number has already been used. Please enter a unique payment reference.',
+        });
+        return;
+      }
+      paymentMode = rawPaymentMode;
+      paymentStatus = 'submitted';
+      finalTxnRef = cleanedRef.toUpperCase();
+    }
+
+    const passwordHash = password ? hashPassword(password) : '';
+    const now = new Date().toISOString();
+
+    try {
+      let createdRecord: Record<string, unknown> | undefined;
+
+      const tx = db.transaction(() => {
+        const nextSeq = computeNextAdmissionSerial();
+        const assignedRollNo = computeNextRollForClassIncludingPending(className);
+        const applicationNo = generateApplicationNo(nextSeq.serial);
+
+        const result = db
+          .prepare(`
+            INSERT INTO online_admissions (
+              application_no, applicant_id, admission_serial, assigned_roll_no,
+              name, dob, class_name, father_name, mother_name,
+              father_occupation, phone, email, aadhaar_no, blood_group, address,
+              previous_school, photo_url, password_hash, status, student_code,
+              payment_amount, payment_mode, transaction_ref, payment_status, payer_note,
+              payment_proof_url, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          .run(
+            applicationNo,
+            req.applicantUser!.id,
+            nextSeq.serial,
+            assignedRollNo,
+            name,
+            dob,
+            className,
+            fatherName,
+            motherName,
+            fatherOccupation,
+            phone,
+            email,
+            aadhaarNo,
+            bloodGroup,
+            address,
+            previousSchool,
+            photoUrl,
+            passwordHash,
+            nextSeq.studentCode,
+            requiredFee,
+            paymentMode,
+            finalTxnRef,
+            paymentStatus,
+            payerNote,
+            requiredFee > 0 ? paymentProofUrl : '',
+            now
+          );
+
+        createdRecord = db
+          .prepare(
+            `SELECT id, application_no, admission_serial, assigned_roll_no, name, dob, class_name,
+                    father_name, mother_name, father_occupation, phone, email, aadhaar_no, blood_group,
+                    address, previous_school, photo_url, status, student_code,
+                    payment_amount, payment_mode, transaction_ref, payment_status, payer_note,
+                    payment_proof_url, admin_note, created_at, reviewed_at
+             FROM online_admissions WHERE id = ?`
+          )
+          .get(result.lastInsertRowid) as Record<string, unknown>;
+      });
+      tx.immediate();
+
+      safeSyncMasterExcel();
+      res.status(201).json(createdRecord);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to submit online admission application.',
+      });
+    }
+  }
+);
 
 function resolveSafeAppOrigin(req: express.Request): string {
   const rawOrigin = safeStr(req.query.origin, 300);
@@ -536,6 +988,8 @@ app.put('/api/settings', requireAuth, requireRole('admin'), (req, res) => {
       : safeImageDataOrUrl(rawSignature);
   const upiId = safeStr(req.body?.upi_id, 120);
   const upiPayeeName = safeStr(req.body?.upi_payee_name, 120);
+  const admissionFeeAmount = Math.max(0, Number(req.body?.admission_fee_amount) || 0);
+  const admissionFeeNote = safeStr(req.body?.admission_fee_note, 250);
   const rawPaymentQr = req.body?.payment_qr_url;
   const parsedPaymentQr =
     rawPaymentQr === ''
@@ -560,7 +1014,8 @@ app.put('/api/settings', requireAuth, requireRole('admin'), (req, res) => {
   db.prepare(`
     UPDATE school_settings
     SET school_name = ?, address = ?, phone = ?, email = ?, logo_url = ?, academic_session = ?, principal_name = ?,
-        registration_no = ?, headmaster_signature_url = ?, upi_id = ?, upi_payee_name = ?, payment_qr_url = ?, updated_at = ?
+        registration_no = ?, headmaster_signature_url = ?, upi_id = ?, upi_payee_name = ?, payment_qr_url = ?,
+        admission_fee_amount = ?, admission_fee_note = ?, updated_at = ?
     WHERE id = 1
   `).run(
     schoolName,
@@ -575,6 +1030,8 @@ app.put('/api/settings', requireAuth, requireRole('admin'), (req, res) => {
     upiId,
     upiPayeeName,
     finalPaymentQr,
+    admissionFeeAmount,
+    admissionFeeNote,
     now
   );
 
@@ -657,10 +1114,7 @@ app.get('/api/students', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 function generateStudentCode(): string {
-  const year = new Date().getFullYear();
-  const row = db.prepare('SELECT MAX(id) as maxId FROM students').get() as { maxId: number | null };
-  const nextNum = (row?.maxId || 0) + 1;
-  return `VN-${year}-${String(nextNum).padStart(3, '0')}`;
+  return computeNextAdmissionSerial().studentCode;
 }
 
 app.post('/api/students', requireAuth, requireRole('admin', 'teacher'), (req: AuthenticatedRequest, res) => {
@@ -735,6 +1189,7 @@ app.post('/api/students', requireAuth, requireRole('admin', 'teacher'), (req: Au
       now
     );
 
+    safeSyncMasterExcel();
     const created = db.prepare(`SELECT ${STUDENT_PUBLIC_COLUMNS} FROM students WHERE id = ?`).get(result.lastInsertRowid);
     res.status(201).json(created);
   } catch (err) {
@@ -823,6 +1278,7 @@ app.put('/api/students/:id', requireAuth, requireRole('admin'), (req, res) => {
     id
   );
 
+  safeSyncMasterExcel();
   const updated = db.prepare(`SELECT ${STUDENT_PUBLIC_COLUMNS} FROM students WHERE id = ?`).get(id);
   res.json(updated);
 });
@@ -841,6 +1297,7 @@ app.put('/api/students/:id/fee-due', requireAuth, requireRole('admin'), (req, re
   const feeDue = Math.max(0, Number(req.body?.fee_due) || 0);
   const feeDueNote = safeStr(req.body?.fee_due_note, 200);
   db.prepare('UPDATE students SET fee_due = ?, fee_due_note = ? WHERE id = ?').run(feeDue, feeDueNote, id);
+  safeSyncMasterExcel();
   const updated = db.prepare(`SELECT ${STUDENT_PUBLIC_COLUMNS} FROM students WHERE id = ?`).get(id);
   res.json(updated);
 });
@@ -852,6 +1309,7 @@ app.delete('/api/students/:id', requireAuth, requireRole('admin'), (req, res) =>
     return;
   }
   db.prepare('DELETE FROM students WHERE id = ?').run(id);
+  safeSyncMasterExcel();
   res.json({ success: true });
 });
 
@@ -939,6 +1397,7 @@ app.post('/api/students/import', requireAuth, requireRole('admin'), (req, res) =
   });
   tx();
 
+  safeSyncMasterExcel();
   res.json({ imported });
 });
 
@@ -967,7 +1426,277 @@ app.post('/api/students/promote', requireAuth, requireRole('admin'), (req, res) 
   });
   tx();
 
+  safeSyncMasterExcel();
   res.json({ promoted, to_class: toClass });
+});
+
+// ============================================================
+// ONLINE ADMISSIONS & SINGLE MASTER EXCEL REGISTER
+// ============================================================
+
+const ONLINE_ADMISSION_PUBLIC_COLUMNS = `
+  id, application_no, admission_serial, assigned_roll_no, name, dob, class_name,
+  father_name, mother_name, father_occupation, phone, email, aadhaar_no, blood_group,
+  address, previous_school, photo_url, status, student_code,
+  payment_amount, payment_mode, transaction_ref, payment_status, payer_note, payment_proof_url,
+  admin_note, reviewed_by, reviewed_at, created_at,
+  CASE WHEN password_hash != '' THEN 1 ELSE 0 END as has_password
+`;
+
+app.get('/api/admissions/master-excel/status', requireAuth, requireRole('admin', 'teacher'), (_req, res) => {
+  res.json(getMasterExcelStatus());
+});
+
+app.get('/api/admissions/master-excel', requireAuth, requireRole('admin', 'teacher'), (_req, res) => {
+  try {
+    const { buffer } = getMasterExcelBufferAndSync();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${MASTER_EXCEL_FILENAME}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to generate master Excel register.',
+    });
+  }
+});
+
+app.get('/api/admissions/online', requireAuth, requireRole('admin', 'teacher'), (_req, res) => {
+  const rows = db
+    .prepare(`SELECT ${ONLINE_ADMISSION_PUBLIC_COLUMNS} FROM online_admissions ORDER BY id DESC`)
+    .all();
+  res.json(rows);
+});
+
+function suggestNextRollNoForClass(className: string): string {
+  const rows = db
+    .prepare('SELECT roll_no FROM students WHERE class_name = ?')
+    .all(className) as Array<{ roll_no: string }>;
+  let maxRoll = 0;
+  for (const r of rows) {
+    const n = Number(r.roll_no);
+    if (Number.isFinite(n) && n > maxRoll) maxRoll = n;
+  }
+  return String(maxRoll + 1).padStart(2, '0');
+}
+
+app.post(
+  '/api/admissions/online/:id/approve',
+  requireAuth,
+  requireRole('admin', 'teacher'),
+  (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid application ID' });
+      return;
+    }
+
+    const appRow = db.prepare('SELECT * FROM online_admissions WHERE id = ?').get(id) as
+      | {
+          id: number;
+          application_no: string;
+          admission_serial: number;
+          assigned_roll_no: string;
+          name: string;
+          dob: string;
+          class_name: string;
+          father_name: string;
+          mother_name: string;
+          father_occupation: string;
+          phone: string;
+          email: string;
+          aadhaar_no: string;
+          blood_group: string;
+          address: string;
+          photo_url: string;
+          password_hash: string;
+          status: string;
+          student_code: string;
+          payment_amount: number;
+          payment_mode: string;
+          transaction_ref: string;
+          payment_status: string;
+        }
+      | undefined;
+
+    if (!appRow) {
+      res.status(404).json({ error: 'Online admission application not found.' });
+      return;
+    }
+
+    if (appRow.status === 'approved') {
+      res.status(409).json({
+        error: `This application is already approved (Student ID: ${appRow.student_code}).`,
+      });
+      return;
+    }
+
+    const rollNo =
+      safeStr(req.body?.roll_no, 30) ||
+      appRow.assigned_roll_no ||
+      suggestNextRollNoForClass(appRow.class_name);
+    const adminNote = safeStr(req.body?.admin_note, 200);
+    const studentEmail = appRow.email ? appRow.email.toLowerCase() : '';
+
+    if (studentEmail) {
+      const dupEmail = db.prepare('SELECT id FROM students WHERE LOWER(email) = LOWER(?)').get(studentEmail);
+      if (dupEmail) {
+        res.status(409).json({
+          error: 'A student with this email already exists. Please verify before approving.',
+        });
+        return;
+      }
+    }
+
+    // Reuse reserved sequential student code assigned during online submission (fallback if already taken)
+    let studentCode = appRow.student_code || '';
+    if (studentCode) {
+      const codeTaken = db.prepare('SELECT id FROM students WHERE student_code = ?').get(studentCode);
+      if (codeTaken) {
+        studentCode = computeNextAdmissionSerial().studentCode;
+      }
+    } else {
+      studentCode = computeNextAdmissionSerial().studentCode;
+    }
+
+    const now = new Date().toISOString();
+    const admissionDate = now.slice(0, 10);
+    const nextPaymentStatus = Number(appRow.payment_amount) > 0 ? 'verified' : 'free';
+
+    try {
+      let createdStudentId = 0;
+      const tx = db.transaction(() => {
+        const result = db
+          .prepare(`
+            INSERT INTO students (
+              student_code, roll_no, name, dob, class_name, father_name, mother_name,
+              father_occupation, phone, email, aadhaar_no, blood_group, address, photo_url,
+              password_hash, fee_due, fee_due_note, admission_date, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
+          `)
+          .run(
+            studentCode,
+            rollNo,
+            appRow.name,
+            appRow.dob,
+            appRow.class_name,
+            appRow.father_name,
+            appRow.mother_name,
+            appRow.father_occupation,
+            appRow.phone,
+            studentEmail,
+            appRow.aadhaar_no,
+            appRow.blood_group,
+            appRow.address,
+            appRow.photo_url,
+            appRow.password_hash,
+            admissionDate,
+            now
+          );
+        createdStudentId = Number(result.lastInsertRowid);
+
+        db.prepare(`
+          UPDATE online_admissions
+          SET status = 'approved', student_code = ?, assigned_roll_no = ?, payment_status = ?,
+              admin_note = ?, reviewed_by = ?, reviewed_at = ?
+          WHERE id = ?
+        `).run(studentCode, rollNo, nextPaymentStatus, adminNote, req.authUser!.name, now, id);
+
+        // Automatically record paid Admission Fee receipt in Fees ledger
+        const feeAmt = Number(appRow.payment_amount) || 0;
+        if (feeAmt > 0 && req.body?.create_fee_receipt !== false) {
+          const classTag = appRow.class_name.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase() || 'ADM';
+          const rollTag = rollNo.replace(/[^A-Za-z0-9]/g, '').slice(0, 4) || '00';
+          const seq = String(Date.now()).slice(-4);
+          const receiptNo = `RCP-ADM-${classTag}-R${rollTag}-${seq}`;
+          db.prepare(`
+            INSERT INTO fees (
+              receipt_no, student_id, fee_month, tuition_fee, admission_fee,
+              exam_fee, book_fee, other_fee, total_amount, payment_mode,
+              payment_date, transaction_ref, notes, created_at
+            ) VALUES (?, ?, 'Admission Fee', 0, ?, 0, 0, 0, ?, ?, ?, ?, ?, ?)
+          `).run(
+            receiptNo,
+            createdStudentId,
+            feeAmt,
+            feeAmt,
+            appRow.payment_mode || 'UPI / QR',
+            admissionDate,
+            appRow.transaction_ref || '',
+            `Online Admission (${appRow.application_no})`,
+            now
+          );
+        }
+      });
+      tx.immediate();
+
+      safeSyncMasterExcel();
+
+      const student = db
+        .prepare(`SELECT ${STUDENT_PUBLIC_COLUMNS} FROM students WHERE id = ?`)
+        .get(createdStudentId);
+      const application = db
+        .prepare(`SELECT ${ONLINE_ADMISSION_PUBLIC_COLUMNS} FROM online_admissions WHERE id = ?`)
+        .get(id);
+
+      res.json({ student, application });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to approve online admission.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/admissions/online/:id/reject',
+  requireAuth,
+  requireRole('admin'),
+  (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid application ID' });
+      return;
+    }
+    const existing = db.prepare('SELECT id, status FROM online_admissions WHERE id = ?').get(id) as
+      | { id: number; status: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+    if (existing.status === 'approved') {
+      res.status(400).json({ error: 'Cannot reject an already approved application.' });
+      return;
+    }
+    const adminNote = safeStr(req.body?.admin_note, 200);
+    const now = new Date().toISOString();
+    db.prepare(`
+      UPDATE online_admissions
+      SET status = 'rejected', admin_note = ?, reviewed_by = ?, reviewed_at = ?
+      WHERE id = ?
+    `).run(adminNote, req.authUser!.name, now, id);
+
+    safeSyncMasterExcel();
+    const updated = db
+      .prepare(`SELECT ${ONLINE_ADMISSION_PUBLIC_COLUMNS} FROM online_admissions WHERE id = ?`)
+      .get(id);
+    res.json(updated);
+  }
+);
+
+app.delete('/api/admissions/online/:id', requireAuth, requireRole('admin'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid application ID' });
+    return;
+  }
+  db.prepare('DELETE FROM online_admissions WHERE id = ?').run(id);
+  safeSyncMasterExcel();
+  res.json({ success: true });
 });
 
 // ============================================================

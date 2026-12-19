@@ -7,6 +7,7 @@ import {
   FileText,
   GraduationCap,
   IdCard,
+  MessageCircle,
   Search,
   Trash2,
   Upload,
@@ -14,15 +15,17 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { apiFetch, compressImageFile } from '../lib/api';
-import { exportRowsToExcel, readRowsFromExcel } from '../lib/excel';
+import { apiFetch, compressImageFile, downloadAuthenticatedFile } from '../lib/api';
+import { readRowsFromExcel } from '../lib/excel';
 import { BLOOD_GROUPS, CLASS_LABELS_BN, CLASS_LIST, t } from '../i18n';
+import WhatsAppModal, { type WhatsAppRecipient } from './WhatsAppModal';
 import type { Language, Student, UserRole } from '../types';
 
 interface StudentListModuleProps {
   students: Student[];
   role: UserRole;
   lang: Language;
+  schoolName?: string;
   onRefreshStudents: () => Promise<void>;
   onOpenPrintForm: (student: Student) => void;
   onOpenMarksheet: (student: Student) => void;
@@ -34,6 +37,7 @@ export default function StudentListModule({
   students,
   role,
   lang,
+  schoolName = 'School',
   onRefreshStudents,
   onOpenPrintForm,
   onOpenMarksheet,
@@ -45,6 +49,7 @@ export default function StudentListModule({
   const [classFilter, setClassFilter] = useState('All');
   const [editing, setEditing] = useState<Student | null>(null);
   const [editPassword, setEditPassword] = useState('');
+  const [waRecipient, setWaRecipient] = useState<WhatsAppRecipient | null>(null);
   const [adding, setAdding] = useState(false);
   const [newStudent, setNewStudent] = useState({
     roll_no: '',
@@ -159,25 +164,26 @@ export default function StudentListModule({
     });
   }, [students, search, classFilter]);
 
-  const handleExportExcel = () => {
-    const rows = filtered.map((s) => ({
-      'Student ID': s.student_code,
-      'Roll No': s.roll_no,
-      'Student Name': s.name,
-      'Date of Birth': s.dob,
-      Class: s.class_name,
-      'Father Name': s.father_name,
-      'Mother Name': s.mother_name,
-      Occupation: s.father_occupation,
-      Phone: s.phone,
-      Email: s.email || '',
-      'Fee Due': s.fee_due || 0,
-      'Aadhaar No': s.aadhaar_no,
-      'Blood Group': s.blood_group,
-      Address: s.address,
-      'Admission Date': s.admission_date,
-    }));
-    exportRowsToExcel(rows, `student_list_${new Date().toISOString().slice(0, 10)}.xlsx`, 'Students');
+  const handleExportExcel = async () => {
+    try {
+      const filename = await downloadAuthenticatedFile(
+        '/api/admissions/master-excel',
+        'school_admissions_master.xlsx'
+      );
+      setFeedback({
+        type: 'success',
+        text: t(
+          lang,
+          `সব শিক্ষার্থীর তথ্য একটিই মাস্টার এক্সেল ফাইলে (${filename}) ডাউনলোড হয়েছে।`,
+          `All student admission records saved in one master Excel file (${filename}).`
+        ),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Excel download failed',
+      });
+    }
   };
 
   const handleImportExcel = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -520,6 +526,24 @@ export default function StudentListModule({
                           className="p-1.5 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-100"
                         >
                           <IdCard className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title={t(lang, 'হোয়াটসঅ্যাপে বার্তা / সমস্যা পাঠান', 'Send WhatsApp Message / Issue')}
+                          onClick={() =>
+                            setWaRecipient({
+                              type: 'student',
+                              name: stu.name,
+                              phone: stu.phone || '',
+                              subtitle: `${stu.class_name} · Roll ${stu.roll_no}`,
+                              schoolName,
+                              feeDue: stu.fee_due || 0,
+                              code: stu.student_code,
+                            })
+                          }
+                          className="p-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
                         </button>
                         {role === 'admin' && (
                           <button
@@ -1206,6 +1230,12 @@ export default function StudentListModule({
           </div>
         </div>
       )}
+
+      <WhatsAppModal
+        recipient={waRecipient}
+        lang={lang}
+        onClose={() => setWaRecipient(null)}
+      />
     </div>
   );
 }

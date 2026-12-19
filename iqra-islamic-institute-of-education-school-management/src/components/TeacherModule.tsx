@@ -3,6 +3,7 @@ import {
   Download,
   Edit3,
   FileText,
+  MessageCircle,
   Printer,
   Save,
   Trash2,
@@ -17,6 +18,7 @@ import { handleSmartPrint } from '../lib/printPdf';
 import { t } from '../i18n';
 import type { Language, SchoolSettings, Teacher } from '../types';
 import SchoolHeaderBlock from './SchoolHeaderBlock';
+import WhatsAppModal, { type WhatsAppRecipient } from './WhatsAppModal';
 
 interface TeacherModuleProps {
   settings: SchoolSettings;
@@ -52,6 +54,7 @@ export default function TeacherModule({
   const [selectedTeacher, setSelectedTeacher] = useState<Teacher | null>(teachers[0] || null);
   const [editing, setEditing] = useState<Teacher | null>(null);
   const [editPassword, setEditPassword] = useState('');
+  const [waRecipient, setWaRecipient] = useState<WhatsAppRecipient | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -348,6 +351,23 @@ export default function TeacherModule({
                             className="p-1.5 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-100"
                           >
                             <FileText className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={t(lang, 'হোয়াটসঅ্যাপে বার্তা / সমস্যা পাঠান', 'Send WhatsApp Message / Issue')}
+                            onClick={() =>
+                              setWaRecipient({
+                                type: 'teacher',
+                                name: tc.name,
+                                phone: tc.phone || '',
+                                subtitle: `${tc.designation} · ${tc.teacher_code}`,
+                                schoolName: settings.school_name,
+                                code: tc.teacher_code,
+                              })
+                            }
+                            className="p-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
@@ -950,6 +970,12 @@ export default function TeacherModule({
           </div>
         </div>
       )}
+
+      <WhatsAppModal
+        recipient={waRecipient}
+        lang={lang}
+        onClose={() => setWaRecipient(null)}
+      />
     </div>
   );
 }

@@ -58,7 +58,7 @@ export const NAV_LABELS: Record<NavTab, { bn: string; en: string }> = {
   subjects: { bn: 'সাবজেক্ট ম্যানেজার', en: 'Subject Manager' },
   marks: { bn: 'মার্কস এন্ট্রি', en: 'Marks Entry' },
   marksheet: { bn: 'মার্কশিট জেনারেট', en: 'Marksheet' },
-  admit: { bn: 'হল টিকিট / অ্যাডমিট', en: 'Exam Hall Ticket' },
+  admit: { bn: 'অ্যাডমিট কার্ড / হল টিকিট', en: 'Admit Card' },
   qrscanner: { bn: 'হল টিকিট QR স্ক্যানার', en: 'QR Hall Scanner' },
   idcard: { bn: 'স্টুডেন্ট আই কার্ড', en: 'Student ID Card' },
   certificates: { bn: 'সার্টিফিকেট (TC)', en: 'Certificates (TC)' },

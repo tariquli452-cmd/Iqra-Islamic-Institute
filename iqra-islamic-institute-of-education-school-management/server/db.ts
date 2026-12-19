@@ -247,6 +247,40 @@ export function initDatabase(): void {
       reviewed_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS online_admissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      application_no TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      dob TEXT NOT NULL,
+      class_name TEXT NOT NULL,
+      father_name TEXT NOT NULL,
+      mother_name TEXT NOT NULL DEFAULT '',
+      father_occupation TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      aadhaar_no TEXT NOT NULL DEFAULT '',
+      blood_group TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL,
+      previous_school TEXT NOT NULL DEFAULT '',
+      photo_url TEXT NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+      student_code TEXT NOT NULL DEFAULT '',
+      admin_note TEXT NOT NULL DEFAULT '',
+      reviewed_by TEXT NOT NULL DEFAULT '',
+      reviewed_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS public_applicants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
 
   // Safe schema migrations for existing SQLite databases
@@ -300,6 +334,43 @@ export function initDatabase(): void {
   }
   if (!settingsCols.includes('headmaster_signature_url')) {
     db.exec("ALTER TABLE school_settings ADD COLUMN headmaster_signature_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!settingsCols.includes('admission_fee_amount')) {
+    db.exec('ALTER TABLE school_settings ADD COLUMN admission_fee_amount REAL NOT NULL DEFAULT 0');
+  }
+  if (!settingsCols.includes('admission_fee_note')) {
+    db.exec("ALTER TABLE school_settings ADD COLUMN admission_fee_note TEXT NOT NULL DEFAULT ''");
+  }
+
+  const onlineAdmCols = (db.prepare('PRAGMA table_info(online_admissions)').all() as Array<{ name: string }>).map(
+    (c) => c.name
+  );
+  if (!onlineAdmCols.includes('applicant_id')) {
+    db.exec('ALTER TABLE online_admissions ADD COLUMN applicant_id INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!onlineAdmCols.includes('admission_serial')) {
+    db.exec('ALTER TABLE online_admissions ADD COLUMN admission_serial INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!onlineAdmCols.includes('assigned_roll_no')) {
+    db.exec("ALTER TABLE online_admissions ADD COLUMN assigned_roll_no TEXT NOT NULL DEFAULT ''");
+  }
+  if (!onlineAdmCols.includes('payment_amount')) {
+    db.exec('ALTER TABLE online_admissions ADD COLUMN payment_amount REAL NOT NULL DEFAULT 0');
+  }
+  if (!onlineAdmCols.includes('payment_mode')) {
+    db.exec("ALTER TABLE online_admissions ADD COLUMN payment_mode TEXT NOT NULL DEFAULT ''");
+  }
+  if (!onlineAdmCols.includes('transaction_ref')) {
+    db.exec("ALTER TABLE online_admissions ADD COLUMN transaction_ref TEXT NOT NULL DEFAULT ''");
+  }
+  if (!onlineAdmCols.includes('payment_status')) {
+    db.exec("ALTER TABLE online_admissions ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'free'");
+  }
+  if (!onlineAdmCols.includes('payer_note')) {
+    db.exec("ALTER TABLE online_admissions ADD COLUMN payer_note TEXT NOT NULL DEFAULT ''");
+  }
+  if (!onlineAdmCols.includes('payment_proof_url')) {
+    db.exec("ALTER TABLE online_admissions ADD COLUMN payment_proof_url TEXT NOT NULL DEFAULT ''");
   }
 
   const feeCols = (db.prepare('PRAGMA table_info(fees)').all() as Array<{ name: string }>).map(

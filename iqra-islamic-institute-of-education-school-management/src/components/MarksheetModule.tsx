@@ -29,7 +29,8 @@ export default function MarksheetModule({
     students.find((s) => s.id === initialStudentId) || students[0] || null;
 
   const uid = useId().replace(/:/g, '');
-  const borderPatternId = `ms-scallop-${uid}`;
+  const patH = `ms-braid-h-${uid}`;
+  const patV = `ms-braid-v-${uid}`;
   const sheetRef = useRef<HTMLDivElement>(null);
   const [selectedClass, setSelectedClass] = useState(initialStu?.class_name || 'Class 2');
   const [selectedStudentId, setSelectedStudentId] = useState<number>(initialStu?.id || 0);
@@ -291,43 +292,77 @@ export default function MarksheetModule({
         </div>
       ) : student ? (
         <div className="overflow-x-auto">
-          <div ref={sheetRef} className="a4-sheet border border-amber-200 mx-auto bg-[#fdfbf7] relative p-6 sm:p-8 print-container">
-            {/* Ornamental Warm Gold Scalloped Border (matching Admit Card) */}
-            <div className="relative border-4 border-[#c9955d] rounded-sm p-3.5 sm:p-4 bg-[#fdfbf7]">
-              <svg className="pointer-events-none absolute top-0 left-0 right-0 w-full h-3.5" aria-hidden="true">
+          <div
+            ref={sheetRef}
+            className="a4-sheet border border-amber-200 mx-auto bg-white p-[7mm] print-container"
+          >
+            {/* Braided Warm Gold Ribbon Border (matching Admit Card design) */}
+            <div className="relative bg-[#e9c896] p-[10px] box-border">
+              <svg
+                className="pointer-events-none absolute top-0 left-0 right-0 w-full h-[10px]"
+                aria-hidden="true"
+              >
                 <defs>
-                  <pattern id={`${borderPatternId}-t`} width="24" height="14" patternUnits="userSpaceOnUse">
-                    <circle cx="12" cy="7" r="9" fill="none" stroke="#d8a872" strokeWidth="1.2" opacity="0.55" />
+                  <pattern id={patH} width="34" height="10" patternUnits="userSpaceOnUse">
+                    <rect width="34" height="10" fill="#e9c896" />
+                    <path
+                      d="M0 10 C8.5 0, 25.5 0, 34 10"
+                      fill="none"
+                      stroke="#c87e34"
+                      strokeWidth="2"
+                      opacity="0.85"
+                    />
+                    <path
+                      d="M0 0 C8.5 10, 25.5 10, 34 0"
+                      fill="none"
+                      stroke="#f8e8cc"
+                      strokeWidth="1.5"
+                      opacity="0.9"
+                    />
                   </pattern>
                 </defs>
-                <rect x="0" y="0" width="100%" height="14" fill={`url(#${borderPatternId}-t)`} />
+                <rect width="100%" height="10" fill={`url(#${patH})`} />
               </svg>
-              <svg className="pointer-events-none absolute bottom-0 left-0 right-0 w-full h-3.5" aria-hidden="true">
-                <defs>
-                  <pattern id={`${borderPatternId}-b`} width="24" height="14" patternUnits="userSpaceOnUse">
-                    <circle cx="12" cy="7" r="9" fill="none" stroke="#d8a872" strokeWidth="1.2" opacity="0.55" />
-                  </pattern>
-                </defs>
-                <rect x="0" y="0" width="100%" height="14" fill={`url(#${borderPatternId}-b)`} />
+              <svg
+                className="pointer-events-none absolute bottom-0 left-0 right-0 w-full h-[10px]"
+                aria-hidden="true"
+              >
+                <rect width="100%" height="10" fill={`url(#${patH})`} />
               </svg>
-              <svg className="pointer-events-none absolute top-0 bottom-0 left-0 w-3.5 h-full" aria-hidden="true">
+              <svg
+                className="pointer-events-none absolute top-0 bottom-0 left-0 w-[10px] h-full"
+                aria-hidden="true"
+              >
                 <defs>
-                  <pattern id={`${borderPatternId}-l`} width="14" height="24" patternUnits="userSpaceOnUse">
-                    <circle cx="7" cy="12" r="9" fill="none" stroke="#d8a872" strokeWidth="1.2" opacity="0.55" />
+                  <pattern id={patV} width="10" height="34" patternUnits="userSpaceOnUse">
+                    <rect width="10" height="34" fill="#e9c896" />
+                    <path
+                      d="M10 0 C0 8.5, 0 25.5, 10 34"
+                      fill="none"
+                      stroke="#c87e34"
+                      strokeWidth="2"
+                      opacity="0.85"
+                    />
+                    <path
+                      d="M0 0 C10 8.5, 10 25.5, 0 34"
+                      fill="none"
+                      stroke="#f8e8cc"
+                      strokeWidth="1.5"
+                      opacity="0.9"
+                    />
                   </pattern>
                 </defs>
-                <rect x="0" y="0" width="14" height="100%" fill={`url(#${borderPatternId}-l)`} />
+                <rect width="10" height="100%" fill={`url(#${patV})`} />
               </svg>
-              <svg className="pointer-events-none absolute top-0 bottom-0 right-0 w-3.5 h-full" aria-hidden="true">
-                <defs>
-                  <pattern id={`${borderPatternId}-r`} width="14" height="24" patternUnits="userSpaceOnUse">
-                    <circle cx="7" cy="12" r="9" fill="none" stroke="#d8a872" strokeWidth="1.2" opacity="0.55" />
-                  </pattern>
-                </defs>
-                <rect x="0" y="0" width="14" height="100%" fill={`url(#${borderPatternId}-r)`} />
+              <svg
+                className="pointer-events-none absolute top-0 bottom-0 right-0 w-[10px] h-full"
+                aria-hidden="true"
+              >
+                <rect width="10" height="100%" fill={`url(#${patV})`} />
               </svg>
 
-              <div className="relative z-10 border-2 border-[#b98349] bg-white p-5 sm:p-6 min-h-[256mm] flex flex-col justify-between">
+              {/* Inner Parchment Content Area */}
+              <div className="relative z-10 bg-[#fbfaf6] border border-[#c98842] p-5 sm:p-6 min-h-[268mm] flex flex-col justify-between">
                 <div>
                 <SchoolHeaderBlock
                   settings={settings}

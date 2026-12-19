@@ -9,6 +9,7 @@ import {
   EyeOff,
   KeyRound,
   Mail,
+  MessageCircle,
   PenLine,
   Plus,
   QrCode,
@@ -23,6 +24,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { apiFetch, compressImageFile, compressSignatureFile } from '../lib/api';
+import { buildWhatsAppUrl } from '../lib/whatsapp';
 import { t } from '../i18n';
 import PWAInstallButton from './PWAInstallButton';
 import type { AdminAccountInfo, AdminEmailEntry, Language, SchoolSettings, Teacher } from '../types';
@@ -84,6 +86,7 @@ export default function SettingsModule({
     name: string;
     teacher_code: string;
     email: string;
+    phone: string;
     password: string;
   } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
@@ -345,6 +348,7 @@ export default function SettingsModule({
         name: created.name,
         teacher_code: created.teacher_code,
         email: created.email || '',
+        phone: created.phone && created.phone !== 'N/A' ? created.phone : newTeacherPhone.trim(),
         password: issuedPassword,
       });
       setCopiedCreds(false);
@@ -415,6 +419,7 @@ export default function SettingsModule({
           name: updated.name,
           teacher_code: updated.teacher_code,
           email: updated.email || '',
+          phone: updated.phone && updated.phone !== 'N/A' ? updated.phone : '',
           password: issuedPassword,
         });
         setCopiedCreds(false);
@@ -717,6 +722,46 @@ export default function SettingsModule({
                   value={form.upi_payee_name || ''}
                   onChange={(e) => setForm({ ...form, upi_payee_name: e.target.value })}
                   placeholder={form.school_name}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-emerald-900 mb-1">
+                  {t(lang, 'অনলাইন এডমিশন ফি (₹) — ০ হলে ফ্রি', 'Online Admission Fee (₹) — 0 for Free')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={form.admission_fee_amount ?? 0}
+                  onChange={(e) =>
+                    setForm({ ...form, admission_fee_amount: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  placeholder="e.g. 500"
+                  className="w-full px-3 py-2 text-sm border border-emerald-300 rounded-lg bg-white font-mono font-bold text-emerald-950"
+                />
+                <p className="mt-1 text-[11px] text-emerald-800">
+                  {t(
+                    lang,
+                    '০-এর বেশি ফি সেট করলে পেমেন্ট ও UTR নাম্বার না দেওয়া পর্যন্ত কেউ অনলাইন ফর্ম সাবমিট করতে পারবে না।',
+                    'When set above ₹0, applicants cannot submit the online form until they pay and enter a valid UTR reference.'
+                  )}
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-emerald-900 mb-1">
+                  {t(lang, 'এডমিশন ফি নির্দেশনা / নোট', 'Admission Fee Note / Instructions')}
+                </label>
+                <input
+                  type="text"
+                  value={form.admission_fee_note || ''}
+                  onChange={(e) => setForm({ ...form, admission_fee_note: e.target.value })}
+                  placeholder={t(
+                    lang,
+                    'যেমন: QR স্ক্যান করে পেমেন্ট করে UTR নাম্বার দিন',
+                    'e.g. Scan QR to pay & enter UTR reference number'
+                  )}
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                 />
               </div>
@@ -1101,7 +1146,29 @@ export default function SettingsModule({
                 {t(lang, 'পাসওয়ার্ড:', 'Password:')} <span className="font-bold">{lastIssuedCreds.password}</span>
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {lastIssuedCreds.phone && (
+                <a
+                  href={buildWhatsAppUrl(
+                    lastIssuedCreds.phone,
+                    [
+                      `Assalamu Alaikum ${lastIssuedCreds.name},`,
+                      `Your Teacher Portal login for ${settings.school_name}:`,
+                      `Login ID: ${lastIssuedCreds.teacher_code}`,
+                      lastIssuedCreds.email ? `Email: ${lastIssuedCreds.email}` : '',
+                      `Password: ${lastIssuedCreds.password}`,
+                    ]
+                      .filter(Boolean)
+                      .join('\n')
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 text-[11px] font-bold bg-[#16A34A] text-white rounded-lg hover:bg-[#15803D] flex items-center gap-1"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'হোয়াটসঅ্যাপে পাঠান', 'Send on WhatsApp')}</span>
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => {

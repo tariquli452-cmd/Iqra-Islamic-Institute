@@ -23,6 +23,8 @@ export interface SchoolSettings {
   upi_id?: string;
   upi_payee_name?: string;
   payment_qr_url?: string;
+  admission_fee_amount?: number;
+  admission_fee_note?: string;
   updated_at?: string;
 }
 
@@ -243,3 +245,62 @@ export type NavTab =
   | 'notices'
   | 'settings'
   | 'sheets';
+
+export interface OnlineAdmission {
+  id: number;
+  application_no: string;
+  admission_serial?: number;
+  assigned_roll_no?: string;
+  name: string;
+  dob: string;
+  class_name: string;
+  father_name: string;
+  mother_name: string;
+  father_occupation: string;
+  phone: string;
+  email: string;
+  aadhaar_no: string;
+  blood_group: string;
+  address: string;
+  previous_school: string;
+  photo_url: string;
+  status: 'pending' | 'approved' | 'rejected';
+  student_code: string;
+  payment_amount?: number;
+  payment_mode?: string;
+  transaction_ref?: string;
+  payment_status?: 'free' | 'submitted' | 'pending_cash' | 'verified' | string;
+  payer_note?: string;
+  payment_proof_url?: string;
+  admin_note: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  created_at: string;
+  has_password?: number;
+}
+
+export interface PublicApplicant {
+  id: number;
+  name: string;
+  phone: string;
+  email: string;
+}
+
+export interface AdmissionConfig {
+  school: SchoolSettings;
+  nextAdmissionSerial: number;
+  nextStudentCode: string;
+  nextRollByClass: Record<string, string>;
+}
+
+export interface MasterExcelStats {
+  filename: string;
+  totalAdmitted: number;
+  totalOnlineApplications: number;
+  pendingApplications: number;
+  approvedApplications: number;
+  rejectedApplications: number;
+  lastSyncedAt: string;
+  fileExists: boolean;
+  fileSizeBytes: number;
+}

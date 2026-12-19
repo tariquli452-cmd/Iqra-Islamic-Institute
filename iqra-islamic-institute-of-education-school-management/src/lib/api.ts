@@ -77,6 +77,35 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   return data as T;
 }
 
+export async function downloadAuthenticatedFile(url: string, fallbackFilename: string): Promise<string> {
+  const headers = new Headers();
+  if (authToken) {
+    headers.set('Authorization', `Bearer ${authToken}`);
+  }
+  const res = await fetch(url, { method: 'GET', headers });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new ApiError(
+      (errData as { error?: string }).error || `Download failed (${res.status})`,
+      res.status
+    );
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  return filename;
+}
+
 export function compressImageFile(file: File, maxSize = 420): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
